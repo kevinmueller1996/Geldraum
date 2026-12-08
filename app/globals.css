@@ -1495,3 +1495,18 @@ button.flow-item { grid-template-columns: 8px minmax(0, 1fr) auto auto; border: 
 .settle-form p { flex-basis: 100%; margin: 0; }
 .forecast-bookings { margin-block: 1rem; }
 .forecast-bookings .detail-row { flex-wrap: wrap; }
+
+.plan-notes ul { list-style: none; padding: 0; margin: 0; }
+.plan-notes .undated-notes { margin-top: 1.25rem; }
+.plan-notes .undated-notes h3 { margin: 0; font-size: 1rem; }
+.plan-notes li + li { border-top: 1px solid var(--line); }
+.plan-notes .note-line { display: flex; align-items: baseline; gap: .85rem; width: 100%; padding: .8rem 0; text-align: start; background: transparent; color: inherit; border: 0; }
+.plan-notes time { flex: none; font-variant-numeric: tabular-nums; }
+.plan-notes .note-line span { overflow-wrap: anywhere; }
+.plan-notes .completed-note span { text-decoration: line-through; }
+.plan-notes fieldset { display: grid; gap: .8rem; margin-top: .8rem; padding: 0; border: 0; min-width: 0; }
+.plan-notes label { display: grid; gap: .3rem; }
+.plan-notes input:not([type="checkbox"]) { min-width: 0; width: 100%; min-height: 44px; padding: .55rem .75rem; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.plan-notes :is(input, button):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.plan-notes .note-done { display: flex; gap: .5rem; align-items: center; }
+.plan-notes .note-done input { width: auto; }

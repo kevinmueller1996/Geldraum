@@ -66,6 +66,9 @@ export function isPlan(value: unknown): value is Record<string, unknown> {
     /^(income|expenses|loans):[\s\S]{1,100}$/.test(item.id.slice(8)) &&
     validCardReference(item.cardAccountId) && validCalendarDay(item.date) && isText(item.name, 120) && isMoney(item.amount) &&
     Number.isInteger(item.day) && Number(item.day) >= 0 && Number(item.day) <= 31)) return false;
+  if (value.notes !== undefined && !validList(value.notes, 500, item =>
+    isText(item.id, 100) && (item.date === undefined || validCalendarDay(item.date)) && isText(item.text, 500) &&
+    String(item.text).trim().length > 0 && typeof item.done === "boolean")) return false;
   if (value.scenario !== undefined && (!isRecord(value.scenario) || !isText(value.scenario.name) || !isMoney(value.scenario.cost) || !isMoney(value.scenario.equity))) return false;
   if (value.revenueForecast !== undefined) {
     const entries = value.revenueForecast;

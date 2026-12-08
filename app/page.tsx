@@ -42,10 +42,12 @@ type Account = { bookingDay?: number; id: string; name: string; type: "bank" | "
 import { forecastHistory } from "./forecast-history";
 import { rememberCheckInForecast } from "./check-in-forecast";
 type Snapshot = { confirmedCardIds?: string[]; forecastEstimates?: Record<string,number>; id: string; date: string; balances: Record<string, number>; note: string; netBalance?: number };
-type View = "forecast" | "revenue" | "home" | "expenses" | "month" | "loans" | "goals" | "more";
+type View = "notes" | "forecast" | "revenue" | "home" | "expenses" | "month" | "loans" | "goals" | "more";
 type EditorScope = "flexible" | "accounts" | "income" | "expenses" | "specials" | "loans" | "goals" | "savings";
+import { DueNotes, NotesList, type PlanNote } from "./plan-notes";
 
 export type Plan = {
+  notes?: PlanNote[];
   paymentSettlements?: PaymentSettlement[];
   closedMonthOn?: string;
   revenueForecast?: Record<string, ConfirmedRevenue>;
@@ -1145,7 +1147,6 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
   }
 
   function navigate(view: View) {
-    if (grant && view === "more") { location.assign(sharePath); return; }
     setActiveView(view);
     window.scrollTo({ top: 0 });
   }
@@ -1171,6 +1172,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
       <LegalLinks />
     </article></main>
   );
+  const notesLink = <button type="button" className="settings-card" onClick={() => navigate("notes")}><strong>Notizen</strong><UiIcon name="next" /></button>;
   const savingsOverview = (
     <button className="savings-overview-card" type="button" onClick={openSavings} aria-label={business ? "Vermögenswerte öffnen" : "Depot und Ersparnisse öffnen"}>
       <div className="savings-overview-head"><div>{!business && <p className="eyebrow">Vermögen & Depot</p>}<h2>{savingsTitle}</h2></div><TitleAmount value={savingsMetrics.total} label="Gesamtwert" /></div>
@@ -1188,7 +1190,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           <NavButton active={activeView === "month"} onClick={() => navigate("month")}>Monatsplan</NavButton>
           <NavButton active={activeView === "loans"} onClick={() => navigate("loans")}>Kredite</NavButton>
           {!business && <NavButton active={activeView === "goals"} onClick={() => navigate("goals")}>Ziele</NavButton>}
-          <NavButton active={activeView === "more"} onClick={() => navigate("more")}>Mehr</NavButton>
+          <NavButton active={activeView === "more" || activeView === "notes"} onClick={() => navigate("more")}>Mehr</NavButton>
         </nav>
         <button className="profile-button" type="button" onClick={() => navigate("more")} aria-label={active.name + " – Konto und Einstellungen"}><span aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" focusable="false"><circle cx="12" cy="8" r="3.3" /><path d="M4.7 20a7.3 7.3 0 0 1 14.6 0" /></svg></span><b>{active.name}</b></button>
       </header>
@@ -1206,6 +1208,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
             {metrics.history.band && <span>Erfahrungswert ≈ {exactEuros.format(metrics.history.band.estimate)}</span>}
             <span>{metrics.flexible ? (metrics.period.includeStartDay ? "Mit Zahlungen und vollem Monatsbudget" : "Mit Zahlungen und anteiligem Monatsbudget") : "Mit datierten Zahlungen"}{metrics.forecast.uncertain.length > 0 ? ` · ${metrics.forecast.uncertain.length} ${metrics.forecast.uncertain.length === 1 ? "Buchung" : "Buchungen"} offen` : ""}</span>
           </button>
+          <DueNotes notes={plan?.notes} today={today} open={() => navigate("notes")} />
           {basisPicker}
           {business ? <div className="dashboard-metrics">
             <button type="button" onClick={() => navigate("revenue")}><span>{basisLabel}umsatz {revenueMonthLabel(dashboardRevenueMonth)}</span><strong>{dashboardRevenue !== undefined ? exactEuros.format(dashboardRevenue) : active.monthlyRevenue?.[dashboardRevenueMonth] === undefined ? "Umsatz erfassen" : "Steuerangabe fehlt"}</strong></button>
@@ -1429,8 +1432,18 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           <article className="detail-card goal-allocation"><div className="section-title compact"><div><p className="eyebrow">Machbarkeitscheck</p><h2>Was deine Termine erfordern</h2></div></div>{active.goals.map((goal) => <div className="allocation-line" key={goal.id}><span>{goal.name}<small>{validCalendarDay(goal.targetDate) ? `bis ${new Intl.DateTimeFormat("de-DE", { month: "short", year: "numeric" }).format(new Date(`${goal.targetDate}T12:00:00`))}` : goal.targetDate ? "Datum bitte prüfen" : "ohne festen Termin"}</small></span><strong>{goal.targetDate ? `${euro(goalMonthlyNeed(goal))} / Monat` : "flexibel"}</strong></div>)}<div className="allocation-total"><span>Rechnerischer Bedarf aus Terminzielen</span><strong>{euro(metrics.goalNeed)}</strong></div><p className={`goal-feasibility ${metrics.goalNeed > metrics.available ? "warning" : ""}`}>{metrics.goalNeed === 0 ? "Ohne Zieldatum bleibt dein gesamter Überschuss frei verteilbar." : metrics.goalNeed <= metrics.available ? `Nach allen Terminzielen blieben rechnerisch ${euro(metrics.available - metrics.goalNeed)} pro Monat frei.` : `Die Terminziele übersteigen deinen Überschuss um ${euro(metrics.goalNeed - metrics.available)} pro Monat.`}</p></article>
         </section>}
 
+        {activeView === "notes" && plan && <section className="view">
+          <button type="button" className="text-action" onClick={() => navigate("more")}>Zurück zu Mehr</button>
+          <NotesList plan={plan} today={today} readOnly={!!grant && access !== "edit"} save={(next, base) => {
+            if (grant && plan !== base) { setProblem("Der geteilte Plan wurde geändert. Öffne die Notiz erneut."); return Promise.resolve(false); }
+            return persistPlan(next, base);
+          }} />
+        </section>}
+
+        {activeView === "more" && grant && <section className="view">{notesLink}<a className="settings-card" href={sharePath}>Freigaben öffnen</a></section>}
         {grant === null && activeView === "more" && <section className="view" aria-labelledby="more-title">
           <ViewHeader id="more-title" eyebrow="Account & Einstellungen" title="Dein persönlicher Bereich" copy={cloudUser?.local ? "Lokale Datenhaltung und die Pflege deines Finanzplans an einem Ort." : "Synchronisierung, Datenschutz und die Pflege deines Finanzplans an einem Ort."} />
+          {billing?.active !== false && notesLink}
           {billing?.active !== false && <><article className="detail-card annual-card"><div className="section-title compact"><div><h2>Fälligkeiten im Jahresverlauf</h2></div></div><div className="month-strip">{months.map((month, index) => {
             const sum = active.expenses.filter((item) => item.frequency && item.frequency !== "monthly" && isExpenseDue(item, index)).reduce((total, item) => total + item.amount, 0);
             return <div className={`month-cell ${sum ? "has-cost" : ""} ${index === currentMonth ? "current" : ""}`} key={month}><span>{month}</span><strong>{sum ? euro(sum) : "–"}</strong></div>;
@@ -1465,7 +1478,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
         <MobileNavButton icon="calendar" label="Monatsplan" active={activeView === "month"} onClick={() => navigate("month")} />
         <MobileNavButton icon="loans" label="Kredite" active={activeView === "loans"} onClick={() => navigate("loans")} />
         {!business && <MobileNavButton icon="goals" label="Ziele" active={activeView === "goals"} onClick={() => navigate("goals")} />}
-        <MobileNavButton icon="more" label="Mehr" active={activeView === "more"} onClick={() => navigate("more")} />
+        <MobileNavButton icon="more" label="Mehr" active={activeView === "more" || activeView === "notes"} onClick={() => navigate("more")} />
       </nav>
 
       <footer><span>Njora</span><p>{cloudUser?.local ? "Lokal gespeichert · ohne Anmeldung" : "Persönlich synchronisiert · ohne Kontoanbindung"}</p><span>Verstehe, was war. Gestalte, was kommt.</span></footer>
