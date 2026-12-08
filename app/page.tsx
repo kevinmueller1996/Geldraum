@@ -31,18 +31,23 @@ import { isLocalHostname } from "./local-host";
 import NativeSettingsCard from "./native-settings-card";
 import AppleWebAccess from "./apple-web-access";
 
-type IncomeSource = { vatBasis?: VatBasis; vatRate?: number; bookingDay?: number; id: string; name: string; amount: number; annual: boolean; month?: number };
-import { flexibleMonthlyBudget, type FlexibleCost, grossFromNet, netFromGross, type VatBasis, byDueDate, byTargetDate, standardExpenseCategories as categories, expenseCategoryResolver, frequencies, expenseAmount, averageMonthlyCosts, isExpenseDue, monthEndForecast, unifiedExpenses, storagePlan, type Expense, type AnnualCost, type Frequency, type ForecastRow } from "./recurring-costs";
+type IncomeSource = { fundsNextMonth?: boolean; creditedMonths?: Record<string, true>; vatBasis?: VatBasis; vatRate?: number; bookingDay?: number; id: string; name: string; amount: number; annual: boolean; month?: number };
+import { flexibleMonthlyBudget, type FlexibleCost, grossFromNet, netFromGross, type VatBasis, byDueDate, byTargetDate, standardExpenseCategories as categories, expenseCategoryResolver, frequencies, expenseAmount, averageMonthlyCosts, annualIncomeInBudgetMonth, isExpenseDue, localISO, monthEndForecast, monthForecastPeriod, unifiedExpenses, storagePlan, type Expense, type AnnualCost, type Frequency, type ForecastRow, type PaymentSettlement, paymentSettlement } from "./recurring-costs";
 
 type Commitment = { highPriority?: boolean; originalPrincipal?: number; balanceDate?: string; paidBefore?: number; bookingDay?: number; category?: string; id: string; name: string; balance: number; payment: number; interestRate?: number; termMonths?: number; extraPayment?: number };
 type Goal = { id: string; name: string; target: number; saved: number; monthly: number; targetDate?: string };
 type SavingKind = "security" | "dayMoney" | "fixedDeposit" | "buildingSavings" | "cash" | "other";
 type SavingAsset = AssetBasis & { id: string; name: string; kind: SavingKind; balance: number; symbol?: string; quantity?: number; price?: number; priceEur?: number; currency?: string; quoteUpdatedAt?: string; quoteVenue?: string };
 type Account = { bookingDay?: number; id: string; name: string; type: "bank" | "credit" | "cash"; balance: number; monthlyPayment?: number; category?: string };
-type Snapshot = { id: string; date: string; balances: Record<string, number>; note: string; netBalance?: number };
+import { forecastHistory } from "./forecast-history";
+import { rememberCheckInForecast } from "./check-in-forecast";
+type Snapshot = { confirmedCardIds?: string[]; forecastEstimates?: Record<string,number>; id: string; date: string; balances: Record<string, number>; note: string; netBalance?: number };
 type View = "forecast" | "revenue" | "home" | "expenses" | "month" | "loans" | "goals" | "more";
 type EditorScope = "flexible" | "accounts" | "income" | "expenses" | "specials" | "loans" | "goals" | "savings";
+
 export type Plan = {
+  paymentSettlements?: PaymentSettlement[];
+  closedMonthOn?: string;
   revenueForecast?: Record<string, ConfirmedRevenue>;
   monthlyRevenue?: Record<string, number>;
   monthlyRevenueVAT?: Record<string, RevenueVAT>;
@@ -587,7 +592,6 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
     const netIncome = regularIncomes.reduce((sum, item) => sum + Math.round(netFromGross(item.amount, item.vatRate ?? 0) * 100), 0) / 100;
     const income = regularIncomes.reduce((sum, item) => sum + item.amount, 0);
     const annualIncome = active.incomes.filter((item) => item.annual).reduce((sum, item) => sum + item.amount, 0);
-    const currentAnnualIncome = active.incomes.filter((item) => item.annual && item.month === now.getMonth()).reduce((sum, item) => sum + item.amount, 0);
     const payments = active.commitments.reduce((sum, item) => sum + monthlyLoanPayment(item), 0);
     const fixedCosts = averageMonthlyCosts(active.expenses, active.commitments, today);
     const goalNeed = active.goals.reduce((sum, item) => sum + goalMonthlyNeed(item), 0);
@@ -603,9 +607,12 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
     const monthSnapshots = active.snapshots.filter((item) => item.date.startsWith(currentMonthKey)).sort((a, b) => a.date.localeCompare(b.date));
     const snapshotNet = (snapshot: Snapshot) => snapshot.netBalance ?? active.accounts.reduce((sum, account) => sum + (account.type === "credit" ? -(snapshot.balances[account.id] ?? 0) : (snapshot.balances[account.id] ?? 0)), 0);
     const monthDelta = monthSnapshots.length > 1 ? snapshotNet(monthSnapshots.at(-1)!) - snapshotNet(monthSnapshots[0]) : 0;
-    const forecast = monthEndForecast(netBalance, now, { ...active, commitments: forecastLoans(source.commitments, now) });
+    const latestCheckIn = active.snapshots.map(item => item.date).filter(validCalendarDay).sort().at(-1);
+    const period = monthForecastPeriod(now, active.closedMonthOn, latestCheckIn);
+    const forecast = monthEndForecast(netBalance, period.start, { ...active, commitments: forecastLoans(source.commitments, period.start) }, period.includeStartDay, today);
+    const history = forecastHistory(active.snapshots, localISO(period.start).slice(0,7), today, forecast.projectedBalance);
     const totalDebt = active.commitments.reduce((sum, item) => sum + item.balance, 0);
-    return { income, netIncome, annualIncome, currentAnnualIncome, fixedCosts, payments, goalNeed, available, unallocated, flexible, burden, bufferMonths, bankBalance, creditBalance, netBalance, monthDelta, forecast, totalDebt };
+    return { income, netIncome, annualIncome, fixedCosts, payments, goalNeed, available, unallocated, flexible, burden, bufferMonths, bankBalance, creditBalance, netBalance, monthDelta, forecast, history, period, totalDebt };
   }, [active, source, today]);
 
   const groupedExpenses = useMemo(() => {
@@ -697,13 +704,21 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
 
   function forecastButton(row: ForecastRow, dated: boolean) {
     const target = row.section === "expenses" ? "item:" + row.itemId : row.itemId;
-    return <button className="detail-row forecast-entry" key={row.id} type="button"
+    return <div key={(row.dueDate ?? localISO(metrics.period.start)).slice(0, 7) + row.id} className="forecast-payment">
+      <button className="detail-row forecast-entry" type="button"
       onClick={() => openFocusedEditor(row.section, undefined, target)}>
       <span>{dated ? `${row.day}. · ` : ""}{row.name}
+        {row.window && <small>Erwartet {dateTimeLabel(row.window.from)}{row.window.to !== row.window.from && " – " + dateTimeLabel(row.window.to)} · {row.window.count} Buchungen</small>}
         {!dated && <small>{row.dueDate ? "Offen · fällig am " + row.dueDate : row.monthUnknown ? "Monat offen" : row.day ? "Heute fällig · im Kontostand eventuell schon enthalten" : "Ohne Buchungstag"}</small>}
       </span>
       <b>{exactEuros.format(row.amount)}</b><span aria-hidden="true"><UiIcon name="next" /></span>
-    </button>;
+    </button>
+    {plan && !(grant && access === "view") && <SettlementAction row={row} month={localISO(metrics.period.start).slice(0, 7)}
+      today={today} openCheckIn={openCheckIn} save={entry => {
+        if (plan.paymentSettlements?.some(p => p.id === entry.id)) return Promise.resolve(true);
+        return persistPlan({...plan, paymentSettlements: [...(plan.paymentSettlements ?? []), entry]});
+      }} />}
+    </div>;
   }
 
   function closeEditor() {
@@ -888,15 +903,24 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
   async function saveCheckIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const initial = baseline.current;
-    if (!initial || !checkInDate || checkInDate > localDay()) return;
+    const checkInToday = localDay();
+    if (!initial || !checkInDate || checkInDate > checkInToday) return;
+    const changeClosing = (event.nativeEvent as SubmitEvent).submitter?.id === "change-month-close";
+    if (changeClosing && checkInDate !== checkInToday) return;
+    const closing = monthForecastPeriod(new Date(checkInToday + "T12:00:00"), initial.closedMonthOn).closed;
+    if (changeClosing && !window.confirm(closing
+      ? "Monatsabschluss zurücknehmen und die eingegebenen Kontostände speichern?"
+      : "Sind alle geplanten Zahlungen dieses Monats im Kontostand enthalten? Njora speichert diesen Stand und rechnet ab dem 1. des Folgemonats.")) return;
     if (business && (!revenueMonth || revenueAmount === null)) return;
     const accounts = checkInAccounts.map(account => ({ ...account, name: account.name.trim() || "Unbenanntes Konto" }));
-    const snapshot = checkInRecord(initial, checkInDate, localDay(), accounts, checkInNote, uid());
+    const snapshot = checkInRecord(initial, checkInDate, checkInToday, accounts, checkInNote, uid());
     const updated: Plan = {
       ...(business && revenueAmount ? withRevenue(initial, revenueMonth, revenueAmount) : initial),
-      accounts: checkInDate === localDay() ? accounts : initial.accounts,
+      ...(changeClosing && { closedMonthOn: closing ? undefined : checkInToday }),
+      accounts: checkInDate === checkInToday ? accounts : initial.accounts,
       snapshots: [...initial.snapshots.filter((item) => item.date !== snapshot.date), snapshot].sort((a, b) => a.date.localeCompare(b.date)),
     };
+    if (checkInDate === checkInToday) rememberCheckInForecast(updated, checkInToday);
     if (await persistPlan(updated, initial)) setCheckingIn(false);
   }
 
@@ -1026,7 +1050,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
   if (authStatus === "anonymous") return <main className="loading" aria-label="Weiterleitung zur Anmeldung" />;
   if (authStatus === "unavailable") return <main className="auth-shell"><section className="auth-card"><Brand /><p className="eyebrow">Kurz nicht erreichbar</p><h1>{isLocalMode ? "Lokale Version wird vorbereitet." : "Deine Daten bleiben sicher."}</h1><p>{isLocalMode ? "Die lokale Datenbank konnte gerade nicht erreicht werden. Eine Anmeldung ist für localhost nicht erforderlich." : "Njora konnte die persönliche Cloud gerade nicht erreichen. Bitte versuche es in einem Moment erneut."}</p><button className="auth-button" type="button" onClick={() => window.location.reload()}>Erneut versuchen <b><UiIcon name="retry" /></b></button></section></main>;
 
-  const calendarDate = new Date(today + "T12:00:00");
+  const calendarDate = metrics.period.start;
   const currentMonth = calendarDate.getMonth();
   const lastSnapshot = active.snapshots.filter(item => validCalendarDay(item.date)).sort((a, b) => b.date.localeCompare(a.date))[0];
   const daysSinceUpdate = lastSnapshot ? Math.max(0, Math.floor((Date.parse(today) - Date.parse(lastSnapshot.date)) / 86400000)) : null;
@@ -1038,25 +1062,32 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
   const compareAmount = (gross: number, rate = 0) => useNet ? netFromGross(gross, rate) : gross;
   const income = useNet ? metrics.netIncome : metrics.income;
   const annualIncome = active.incomes.filter(row => row.annual).reduce((total, row) => total + compareAmount(row.amount, row.vatRate), 0);
-  const currentKey = today.slice(0, 7);
+  const currentKey = localISO(calendarDate).slice(0, 7);
+  const forecastTitle = metrics.period.closed ? "Prognose bis Ende " + currentMonthName : "Prognose zum Monatsende";
   const monthOptions = business ? planningMonths(active.revenueForecast, currentKey) : [];
   const planMonth = monthOptions.includes(chosenPlanMonth) ? chosenPlanMonth : currentKey;
   const currentForecast = business ? confirmedForMonth(active.revenueForecast, currentKey, comparison) : 0;
   const planForecast = business ? confirmedForMonth(active.revenueForecast, planMonth, comparison) : 0;
-  const planIncome = income + planForecast;
-  const incomeThisMonth = income + currentForecast + active.incomes.filter(row => row.annual && row.month === currentMonth).reduce((total, row) => total + compareAmount(row.amount, row.vatRate), 0);
+  const annualIncomeThisMonth = active.incomes.filter(row => row.annual && annualIncomeInBudgetMonth(row, calendarDate));
+  const annualIncomeTotal = (entries: IncomeSource[]) => entries.reduce((total, row) => total + Math.round(compareAmount(row.amount, row.vatRate) * 100), 0) / 100;
+  const annualThisMonth = annualIncomeTotal(annualIncomeThisMonth);
+  const incomeThisMonth = income + currentForecast + annualThisMonth;
+  const planDate = new Date(planMonth + "-01T12:00:00");
+  const planAnnual = !business ? 0 : planMonth === currentKey ? annualThisMonth : annualIncomeTotal(
+    active.incomes.filter(row => row.annual && annualIncomeInBudgetMonth(row, planDate)));
+  const planIncome = income + planForecast + planAnnual;
   const monthCosts = business ? null : monthBudgetCosts(active.expenses, source.commitments, calendarDate);
   const netFixed = business ? averageMonthlyCosts(active.expenses, active.commitments, today, "net") : metrics.fixedCosts;
   const netFlexible = business ? flexibleMonthlyBudget(active.flexibleCosts, "net") : metrics.flexible;
   const fixed = useNet ? netFixed : metrics.fixedCosts;
   const flexible = useNet ? netFlexible : metrics.flexible;
-  const surplus = income + currentForecast - fixed - flexible;
+  const surplus = incomeThisMonth - fixed - flexible;
   const planSurplus = planIncome - fixed - flexible;
   const dashboardRevenue = revenueValue(active, dashboardRevenueMonth, comparison);
   const basisPicker = business && <label className="comparison-basis">Vergleichswerte<select value={comparison} onChange={e => setComparison(e.target.value === "net" ? "net" : "gross")}><option value="gross">Brutto</option><option value="net">Netto</option></select></label>;
   const currentSpecials = [
-    ...active.incomes.filter((item) => item.annual && item.month === currentMonth).map((item) => ({ id: `income-${item.id}`, name: item.name, amount: compareAmount(item.amount, item.vatRate), type: "income" as const })),
-    ...active.expenses.filter((item) => item.frequency && item.frequency !== "monthly" && isExpenseDue(item, currentMonth)).map((item) => ({ id: `cost-${item.id}`, name: item.name, amount: monthCosts?.rows.find(row => row.section === "expenses" && row.id === item.id)?.amount ?? compareAmount(expenseAmount(item, today), item.vatRate), type: "cost" as const })),
+    ...annualIncomeThisMonth.map((item) => ({ id: `income-${item.id}`, name: item.name, amount: compareAmount(item.amount, item.vatRate), type: "income" as const })),
+    ...active.expenses.filter((item) => item.frequency && item.frequency !== "monthly" && isExpenseDue(item, currentMonth, calendarDate.getFullYear())).map((item) => ({ id: `cost-${item.id}`, name: item.name, amount: monthCosts?.rows.find(row => row.section === "expenses" && row.id === item.id)?.amount ?? compareAmount(expenseAmount(item, today), item.vatRate), type: "cost" as const })),
   ];
   const monthOutflows = groupedExpenses.map(({ category: label, value, color, expenses, loans }) => ({ label, value: useNet ? averageMonthlyCosts(expenses, loans, today, "net") : value, color, alternate: business ? (useNet ? value : averageMonthlyCosts(expenses, loans, today, "net")) : undefined }));
   monthOutflows.sort((a, b) => b.value - a.value);
@@ -1074,7 +1105,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
 
   const editorCopy: Record<EditorScope, { eyebrow: string; title: string; intro: string }> = {
     accounts: { eyebrow: "Konten & Karten", title: "Konten bearbeiten", intro: "Passe ausschließlich deine Konten und Karten an. Aktuelle Stände pflegst du weiterhin am schnellsten über den Check-in." },
-    income: { eyebrow: "Einkommen", title: "Einkommen bearbeiten", intro: "Pflege hier ausschließlich deine monatlichen und jährlichen Einkommensquellen. Jahreszuflüsse erscheinen nur in ihrem hinterlegten Monat." },
+    income: { eyebrow: "Einkommen", title: "Einkommen bearbeiten", intro: "Pflege deine monatlichen und jährlichen Einnahmen. Mit „Für den Folgemonat einplanen“ ordnest du einen Zahlungseingang dem nächsten Monatsbudget zu." },
     flexible: { eyebrow: "Monatsplan", title: "Flexible Kosten", intro: "Plane jeden Monat einen Betrag für Ausgaben ohne festen Buchungstag." },
     expenses: { eyebrow: "Monatsplan", title: "Fixkosten bearbeiten", intro: "Wähle Betrag, Kategorie und Zahlungsrhythmus deiner Fixkosten." },
     specials: { eyebrow: "Sonderposten", title: "Unregelmäßig, aber planbar", intro: "Pflege jährliche Einnahmen und Ausgaben mit ihrem jeweiligen Monat. So weißt du frühzeitig, was besonders wird." },
@@ -1170,9 +1201,10 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           <div className="mobile-greeting"><div><p className="eyebrow">{currentMonthName}</p><h1 id="home-title">{business ? active.name : "Heute"}</h1></div><button type="button" className="dashboard-account-link" title={updateDue ? "Check-in fällig · Kontostände aktualisieren" : "Kontostände aktualisieren"} onClick={openCheckIn}><TitleAmount value={metrics.netBalance} label="Kontostand bearbeiten" /></button></div>
           <div className="njora-columns"><div className="njora-column">
           <button type="button" className="dashboard-balance" aria-expanded={showForecast} aria-controls="forecast-detail" onClick={() => setShowForecast(!showForecast)}>
-            <span>Prognose zum Monatsende</span>
+            <span>{forecastTitle}</span>
             <strong>≈ {exactEuros.format(metrics.forecast.projectedBalance)}</strong>
-            <span>{metrics.flexible ? "Mit Zahlungen und anteiligem Monatsbudget" : "Mit datierten Zahlungen"}{metrics.forecast.uncertain.length > 0 ? ` · ${metrics.forecast.uncertain.length} ${metrics.forecast.uncertain.length === 1 ? "Buchung" : "Buchungen"} offen` : ""}</span>
+            {metrics.history.band && <span>Erfahrungswert ≈ {exactEuros.format(metrics.history.band.estimate)}</span>}
+            <span>{metrics.flexible ? (metrics.period.includeStartDay ? "Mit Zahlungen und vollem Monatsbudget" : "Mit Zahlungen und anteiligem Monatsbudget") : "Mit datierten Zahlungen"}{metrics.forecast.uncertain.length > 0 ? ` · ${metrics.forecast.uncertain.length} ${metrics.forecast.uncertain.length === 1 ? "Buchung" : "Buchungen"} offen` : ""}</span>
           </button>
           {basisPicker}
           {business ? <div className="dashboard-metrics">
@@ -1180,7 +1212,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
             <button type="button" onClick={() => openFocusedEditor("income")}><span>Betriebseinnahmen {basisLabel.toLowerCase()} im {currentMonthName}</span><strong>{exactEuros.format(incomeThisMonth)}</strong></button>
             <button type="button" onClick={() => showCosts("home")}><span>Betriebskosten {basisLabel.toLowerCase()} · Ø pro Monat</span><strong>{exactEuros.format(fixed)}</strong></button>
             <button type="button" onClick={() => openFocusedEditor("flexible")}><span>Flexible Kosten · pro Monat</span><strong>{exactEuros.format(flexible)}</strong></button>
-            <button type="button" onClick={() => navigate("month")}><span>Monatlicher Überschuss</span><strong>{exactEuros.format(surplus)}</strong></button>
+            <button type="button" onClick={() => navigate("month")}><span>Saldo im {currentMonthName}</span><strong>{exactEuros.format(surplus)}</strong></button>
             <button type="button" onClick={() => navigate("loans")}><span>Offene Kreditschuld</span><strong>{exactEuros.format(metrics.totalDebt)}</strong></button>
           </div> : monthCosts && <>
             <section className="detail-card month-equation" aria-label={"Monatsbudget " + currentMonthName}>
@@ -1200,7 +1232,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           </>}
           {showForecast && <section id="forecast-detail" className="detail-card">
             <h2>Monatsendprognose</h2>
-            <h3>{business ? "Zahlungsbeträge ab heute · brutto" : "Rechnung ab heute"}</h3>
+            <h3>{(metrics.period.includeStartDay ? "Zahlungen im " + currentMonthName : "Rechnung ab heute") + (business ? " · brutto" : "")}</h3>
             <button type="button" className="detail-row forecast-entry" onClick={openCheckIn}><span>Kontoguthaben gesamt</span><b>{exactEuros.format(metrics.forecast.positiveBalance)}</b><span aria-hidden="true"><UiIcon name="next" /></span></button>
             {metrics.forecast.overdrafts < 0 && <button type="button" className="detail-row forecast-entry" onClick={openCheckIn}>
               <span>Überzogene Konten</span><b>{exactEuros.format(metrics.forecast.overdrafts)}</b><span aria-hidden="true"><UiIcon name="next" /></span>
@@ -1209,7 +1241,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
               if (entry.kind === "payment") return forecastButton(entry.row, true);
               const { account, date } = entry;
               return <button type="button" className="detail-row forecast-entry" key={`accounts:${account.id}`} onClick={() => openFocusedEditor("accounts", undefined, account.id)}>
-                <span>{date && date.toLocaleDateString("de-DE", { day: "numeric", month: "short" }) + " · "}Kartenausgleich {account.name}
+                <span>{date && date.getDate() + ". · "}Kartenausgleich {account.name}
                   {entry.reserved && <small>{date ? "Für nächsten Monat zurückgelegt" : "Zurückgelegt · Buchungstag offen"}</small>}
                 </span>
                 <b>{exactEuros.format(-account.balance)}</b><span aria-hidden="true"><UiIcon name="next" /></span>
@@ -1218,17 +1250,42 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
             <div className="forecast-results">
               {metrics.flexible > 0 && <>
                 <div className="forecast-result"><span>Zwischenstand<small>{metrics.forecast.hasCardReserve ? "Nach Zahlungen und Kartenrücklagen" : "Nach datierten Zahlungen"}</small></span><strong>{exactEuros.format(metrics.forecast.datedBalance)}</strong></div>
-                <button type="button" className="forecast-result" onClick={() => openFocusedEditor("flexible")}><span>Flexible Kosten<small>Anteilig ab heute bis Monatsende</small></span><strong>{exactEuros.format(-metrics.forecast.remainingBudget)}</strong><UiIcon name="next" /></button>
+                <button type="button" className="forecast-result" onClick={() => openFocusedEditor("flexible")}><span>Flexible Kosten<small>{metrics.period.includeStartDay ? "Volles Monatsbudget" : "Anteilig ab heute bis Monatsende"}</small></span><strong>{exactEuros.format(-metrics.forecast.remainingBudget)}</strong><UiIcon name="next" /></button>
               </>}
-              <div className="forecast-result forecast-total"><span>Prognose zum Monatsende</span><strong>{exactEuros.format(metrics.forecast.projectedBalance)}</strong></div>
+              <div className="forecast-result forecast-total"><span>{forecastTitle}</span><strong>{exactEuros.format(metrics.forecast.projectedBalance)}</strong></div>
             </div>
+            <details className="forecast-bookings">
+              <summary>Wie genau war die Prognose?</summary>
+              {metrics.history.latest && <p>Letzter Vergleich für {metrics.history.latest.target} · Prognose vom {dateTimeLabel(metrics.history.latest.date)}: {exactEuros.format(metrics.history.latest.forecast)}. Erfasster Endstand: {exactEuros.format(metrics.history.latest.actual)}.</p>}
+              {metrics.history.band ? <p><strong>Erfahrungswert: {exactEuros.format(metrics.history.band.estimate)}</strong><br/>Historische Spanne: {exactEuros.format(metrics.history.band.low)} bis {exactEuros.format(metrics.history.band.high)}<br/>Aus den Abweichungen in {metrics.history.count} Monaten mit vergleichbarem Vorlauf.</p> :
+                <p>{metrics.history.count} von 3 Vergleichsmonaten. Dafür braucht Njora einen früheren Check-in mit ähnlichem Vorlauf und den Kontostand am letzten Kalendertag.</p>}
+            </details>
             {metrics.forecast.uncertain.length > 0 && <>
               <h3>Buchungsstatus unklar</h3>
               {metrics.forecast.uncertain.map(row => forecastButton(row, false))}
               <p><strong>Möglicher Stand am Monatsende</strong><br />{exactEuros.format(metrics.forecast.low)} bis {exactEuros.format(metrics.forecast.high)}</p>
               <p>Unten sind alle offenen Ausgaben berücksichtigt, oben alle offenen Einnahmen.</p>
             </>}
-            <p>Die Rechnung setzt einen aktuellen Kontostand voraus. Frühere Fälligkeiten gelten als gebucht. Spätere zählen vollständig. Ungeplante Ausgaben sind offen.</p>
+            {metrics.forecast.nextMonthIncome.length > 0 && <>
+              <h3>Für den Folgemonat eingeplant</h3>
+              {metrics.forecast.nextMonthIncome.map(row => forecastButton(row, row.day > 0 && !row.monthUnknown))}
+            </>}
+            {metrics.forecast.previousDue.length > 0 && <details className="forecast-bookings">
+              <summary>Vergangene Fälligkeiten nachtragen</summary>
+              <p>Hier kannst du das tatsächliche Buchungsdatum ergänzen. Diese Beträge sind in der Restmonatsrechnung bereits ausgeklammert.</p>
+              {metrics.forecast.previousDue.map(row => forecastButton(row, true))}
+            </details>}
+            {!!plan?.paymentSettlements?.length && <details className="forecast-bookings">
+              <summary>Erfasste Zahlungen</summary>
+              {[...plan.paymentSettlements].sort((a,b) => b.date.localeCompare(a.date)).map(entry => <div className="detail-row" key={entry.id}>
+                <span>{entry.name}<small>{dateTimeLabel(entry.date)} · {entry.cardAccountId ? "Im Kartenstand enthalten" : entry.amount > 0 ? "Erhalten" : "Bezahlt"}</small></span>
+                <b>{exactEuros.format(entry.amount)}</b>
+                {!(grant && access === "view") && <button type="button" onClick={() => {
+                  if (window.confirm("Markierung zurücknehmen? Der erfasste Kontostand bleibt bestehen.")) void persistPlan({...plan, paymentSettlements: plan.paymentSettlements?.filter(p => p.id !== entry.id)});
+                }}>Markierung aufheben</button>}
+              </div>)}
+            </details>}
+            <p>{metrics.period.includeStartDay ? "Der gespeicherte Kontostand ist die Basis. Die Prognose berücksichtigt geplante Zahlungen ab dem 1. des angezeigten Monats." : "Die Rechnung setzt einen aktuellen Kontostand voraus. Frühere Fälligkeiten gelten als gebucht. Spätere zählen vollständig. Ungeplante Ausgaben sind offen."}</p>
             <small>Letzter Check-in · {lastUpdateLabel}</small>
           </section>}
           </div><div className="njora-column">
@@ -1236,7 +1293,40 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           <div className="dashboard-specials">
             <button className="month-pulse month-specials" type="button" onClick={() => openFocusedEditor("specials")} title="Sonderposten anzeigen und bearbeiten"><span>Besonders im {currentMonthName}</span>{currentSpecials.length ? <div className="specials-preview">{currentSpecials.slice(0, 2).map((item) => <div key={item.id}><b className={item.type === "income" ? "positive" : "negative"}>{item.type === "income" ? "+ " : "− "}{euro(item.amount)}</b><small>{item.name}</small></div>)}</div> : <strong className="specials-empty-label">Keine Sonderposten</strong>}<p>{currentSpecials.length > 2 ? `+ ${currentSpecials.length - 2} weitere · ` : ""}Ansehen und planen <UiIcon name="forward" /></p></button>
           </div>
-          <details className="dashboard-income"><summary>Einkommen im Detail</summary><article className="income-home-card"><div className="section-title compact"><div><p className="eyebrow">Einkommen</p><h2>Deine Zuflüsse</h2></div><div className="heading-actions"><TitleAmount value={incomeThisMonth} label={`im ${currentMonthName}`} /><button className="edit-chip" type="button" onClick={() => openFocusedEditor("income")}>Ändern</button></div></div><div className="income-group"><div className="income-group-head"><span>Monatlich</span><strong>{euro(income)}</strong></div>{active.incomes.filter((item) => !item.annual).map((item) => <div className="income-line" key={item.id}><div><strong>{item.name}</strong><small>regelmäßiger Monatszufluss</small></div><b>{business ? exactEuros.format(compareAmount(item.amount, item.vatRate)) : euro(item.amount)}{business && <small>{basisLabel.toLowerCase()} · {exactEuros.format(useNet ? item.amount : netFromGross(item.amount, item.vatRate ?? 0))} {useNet ? "brutto" : "netto"}</small>}</b></div>)}</div>{business && currentForecast > 0 && <button className="detail-row" type="button" onClick={() => navigate("forecast")}><span>Zugesagter Umsatz im {currentMonthName}</span><b>{exactEuros.format(currentForecast)}</b></button>}<div className="income-group annual"><div className="income-group-head"><span>Jährlich</span><strong>{euro(annualIncome)}</strong></div>{active.incomes.filter((item) => item.annual).map((item) => <div className="income-line" key={item.id}><div><strong>{item.name}</strong><small>jährlicher Sonderzufluss</small></div><b>{business ? exactEuros.format(compareAmount(item.amount, item.vatRate)) : euro(item.amount)}{business && <small>{basisLabel.toLowerCase()} · {exactEuros.format(useNet ? item.amount : netFromGross(item.amount, item.vatRate ?? 0))} {useNet ? "brutto" : "netto"}</small>}<small>{item.month === undefined ? "Monat noch festlegen" : `im ${months[item.month]}`}</small></b></div>)}</div></article></details>
+          <details className="dashboard-income">
+            <summary>Einkommen im Detail</summary>
+            <article className="income-home-card">
+              <div className="section-title compact">
+                <div><p className="eyebrow">Einkommen</p><h2>Deine Zuflüsse</h2></div>
+                <div className="heading-actions">
+                  <TitleAmount value={incomeThisMonth} label={`im ${currentMonthName}`} />
+                  <button className="edit-chip" type="button" onClick={() => openFocusedEditor("income")}>Ändern</button>
+                </div>
+              </div>
+              <div className="income-group">
+                <div className="income-group-head"><span>Monatlich</span><strong>{euro(income)}</strong></div>
+                {active.incomes.filter(item => !item.annual).map(item => <div className="income-line" key={item.id}>
+                  <div><strong>{item.name}</strong><small>{item.amount > 0 && item.fundsNextMonth ? "Zahlung für den Folgemonat" : "Regelmäßiger Monatszufluss"}</small></div>
+                  <b>{business ? exactEuros.format(compareAmount(item.amount, item.vatRate)) : euro(item.amount)}{business && <small>{basisLabel.toLowerCase()} · {exactEuros.format(useNet ? item.amount : netFromGross(item.amount, item.vatRate ?? 0))} {useNet ? "brutto" : "netto"}</small>}</b>
+                </div>)}
+              </div>
+              {business && currentForecast > 0 && <button className="detail-row" type="button" onClick={() => navigate("forecast")}>
+                <span>Zugesagter Umsatz im {currentMonthName}</span><b>{exactEuros.format(currentForecast)}</b>
+              </button>}
+              <div className="income-group annual">
+                <div className="income-group-head"><span>Jährlich</span><strong>{euro(annualIncome)}</strong></div>
+                {active.incomes.filter(item => item.annual).map(item => <div className="income-line" key={item.id}>
+                  <div><strong>{item.name}</strong>
+                    <small>{annualIncomeThisMonth.includes(item) ? `Im Budget für ${currentMonthName}` : item.amount > 0 && item.fundsNextMonth ? "Zahlung für den Folgemonat" : "Jährlicher Sonderzufluss"}</small>
+                  </div>
+                  <b>{business ? exactEuros.format(compareAmount(item.amount, item.vatRate)) : euro(item.amount)}
+                    {business && <small>{basisLabel.toLowerCase()} · {exactEuros.format(useNet ? item.amount : netFromGross(item.amount, item.vatRate ?? 0))} {useNet ? "brutto" : "netto"}</small>}
+                    <small>{item.month === undefined ? "Zahlungsmonat offen" : `Zahlungstermin im ${months[item.month]}`}</small>
+                  </b>
+                </div>)}
+              </div>
+            </article>
+          </details>
           </div></div>
         </section>}
 
@@ -1248,11 +1338,12 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           {basisPicker}
           {activeView === "forecast" ? <RevenueForecast plan={plan} today={today} basis={comparison} readOnly={!!grant && access === "view"} save={persistPlan} /> : <RevenueHistory basis={comparison} readOnly={!!grant && access === "view"} plan={plan} today={today} save={persistPlan} problem={problem} />}</>}
         {activeView === "month" && <section className="view" aria-labelledby="month-title">
-          <ViewHeader id="month-title" eyebrow={`Plan für ${business ? revenueMonthLabel(planMonth) : currentMonthName}`} title="Monatsplan" total={{ value: planSurplus, label: business ? "Saldo " + basisLabel.toLowerCase() + " im Planmonat" : "Spielraum pro Monat" }} copy="Laufende Kosten, Kreditraten und Rücklagen – in Summe und anteilig." />
+          <ViewHeader id="month-title" eyebrow={business ? `Plan für ${revenueMonthLabel(planMonth)}` : "Monatsdurchschnitt"} title="Monatsplan" total={{ value: planSurplus, label: business ? "Saldo " + basisLabel.toLowerCase() + " im Planmonat" : "Ø Spielraum pro Monat" }} copy="Laufende Kosten, Kreditraten und Rücklagen – in Summe und anteilig." />
           {business && <label className="comparison-basis">Planmonat<select value={planMonth} onChange={e => setChosenPlanMonth(e.target.value)}>{monthOptions.map(month => <option key={month} value={month}>{revenueMonthLabel(month)}</option>)}</select></label>}
           {basisPicker}
           <div className="njora-columns month-columns"><div className="summary-grid">{business && <SummaryCard label={"Geplante Einnahmen " + basisLabel.toLowerCase()} value={planIncome} />}
           <SummaryCard label={business ? "Regelmäßige Einnahmen " + basisLabel.toLowerCase() : "Monatliches Einkommen"} value={income} alternate={business ? {value: useNet ? metrics.income : metrics.netIncome, label: useNet ? "brutto" : "netto"} : undefined} onClick={() => openFocusedEditor("income")} />{business && <SummaryCard label={"Zugesagter Umsatz " + basisLabel.toLowerCase()} value={planForecast} onClick={() => navigate("forecast")} />}
+          {business && planAnnual !== 0 && <SummaryCard label={"Sondereinnahmen " + basisLabel.toLowerCase()} value={planAnnual} onClick={() => openFocusedEditor("income")} />}
           <SummaryCard label={business ? "Betriebskosten " + basisLabel.toLowerCase() : "Fixkosten"} value={fixed} alternate={business ? {value: useNet ? metrics.fixedCosts : netFixed, label: useNet ? "brutto" : "netto"} : undefined} tone="coral" onClick={() => showCosts("month")} /><SummaryCard label={business ? "Flexible Kosten " + basisLabel.toLowerCase() : "Flexible Kosten"} alternate={business ? {value: useNet ? metrics.flexible : netFlexible, label: useNet ? "brutto" : "netto"} : undefined} value={flexible} onClick={() => openFocusedEditor("flexible")} /></div>
           <article className="detail-card flow-detail">
             <div className="section-title compact"><div><h2>Durchschnittliche Kosten je Kategorie</h2><small>{planIncome > 0 ? (business ? "Anteil an den geplanten " + basisLabel + "einnahmen" : "Anteil am regelmäßigen Monatseinkommen") : "Für Prozentanteile Einnahmen eintragen."}</small></div><div className="plan-position"><strong className={planSurplus >= 0 ? "positive" : "negative"}>{planSurplus >= 0 ? "+ " : "− "}{euro(Math.abs(planSurplus))}</strong>{planIncome > 0 && <span>{incomePercent.format((fixed + flexible) / planIncome)} verplant</span>}</div></div>
@@ -1277,14 +1368,14 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
                 <b>{exactEuros.format(monthlyLoanPayment(loan))}</b><span aria-hidden="true"><UiIcon name="next" /></span>
               </button>)}
             </article>}
-            {(["monthly", "quarterly", "annual", "once"] as const).map(frequency => {
-              const entries = costItems.filter(item => (item.frequency ?? "monthly") === frequency);
+            {(["monthly", "fourWeeks", "quarterly", "annual", "once"] as const).map(frequency => {
+              const entries = costItems.filter(item => (item.fourWeekStart ? "fourWeeks" : item.frequency ?? "monthly") === frequency);
               if (!entries.length) return null;
-              const title = { monthly: "Monatliche Kosten", quarterly: "Quartalsweise Kosten", annual: "Jährliche Kosten", once: "Einmalige Rechnungen" }[frequency];
+              const title = { fourWeeks: "Alle vier Wochen", monthly: "Monatliche Kosten", quarterly: "Quartalsweise Kosten", annual: "Jährliche Kosten", once: "Einmalige Rechnungen" }[frequency];
               return <article className="detail-card category-card" key={frequency}>
                 <h3>{title}</h3>
                 {entries.map(item => <button className="detail-row forecast-entry" type="button" key={item.id} onClick={() => openFocusedEditor("expenses", undefined, "item:" + item.id)}>
-                  <span>{item.name}<small>{item.category}{frequency === "once" ? ` · ${item.dueDate} · ${item.paid ? "Beglichen" : "Offen"}` : frequency !== "monthly" ? ` · ${months[item.month ?? 0]}` : ""}{frequency !== "once" && item.bookingDay ? ` · am ${item.bookingDay}.` : ""}</small></span>
+                  <span>{item.name}<small>{item.category}{frequency === "once" ? ` · ${item.dueDate} · ${item.paid ? "Beglichen" : "Offen"}` : frequency === "annual" || frequency === "quarterly" ? ` · ${months[item.month ?? 0]}` : ""}{frequency !== "once" && frequency !== "fourWeeks" && item.bookingDay ? ` · am ${item.bookingDay}.` : ""}</small></span>
                   <b>{exactEuros.format(compareAmount(expenseAmount(item, today), item.vatRate))}</b><span aria-hidden="true"><UiIcon name="next" /></span>
                 </button>)}
               </article>;
@@ -1411,7 +1502,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
             {onboardingStep === 3 && <>
               <p className="eyebrow">Fixkosten</p><h2 id="onboarding-title">Was geht regelmäßig raus?</h2><p className="onboarding-intro">Dieser Schritt ist optional. Starte mit den größten Fixkosten; weitere Details kannst du jederzeit nachtragen.</p>
               <div className="optional-note"><b>Optional</b><span>Du kannst direkt weitergehen.</span></div>
-              <div className="onboarding-list">{draft.expenses.map((item, index) => <div className="onboarding-row expense" key={item.id}><label><FieldTitle>Bezeichnung</FieldTitle><input maxLength={120} value={item.name} onChange={(e) => updateList("expenses", index, { name: e.target.value })} placeholder="z. B. Miete" /></label>{business ? <BusinessAmount item={item} day={today} update={patch => updateList("expenses", index, patch)} /> : <label><FieldTitle>Betrag</FieldTitle><span className="currency-input"><DecimalInput value={expenseAmount(item, today)} onValueChange={(amount) => updateList("expenses", index, { amount, rateChanges: item.rateChanges?.filter(rate => rate.date > today) })} placeholder="0" /><b>€</b></span></label>}<label><FieldTitle>Kategorie</FieldTitle><select value={item.category} onChange={(e) => updateList("expenses", index, { category: e.target.value })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label><ExpenseScheduleFields business={business} item={item} update={(patch) => updateList("expenses", index, patch)} /><RemoveButton onClick={() => removeListItem("expenses", index)} /></div>)}</div>
+              <div className="onboarding-list">{draft.expenses.map((item, index) => <div className="onboarding-row expense" key={item.id}><label><FieldTitle>Bezeichnung</FieldTitle><input maxLength={120} value={item.name} onChange={(e) => updateList("expenses", index, { name: e.target.value })} placeholder="z. B. Miete" /></label>{business ? <BusinessAmount item={item} day={today} update={patch => updateList("expenses", index, patch)} /> : <label><FieldTitle>Betrag</FieldTitle><span className="currency-input"><DecimalInput value={expenseAmount(item, today)} onValueChange={(amount) => updateList("expenses", index, { amount, rateChanges: item.rateChanges?.filter(rate => rate.date > today) })} placeholder="0" /><b>€</b></span></label>}<label><FieldTitle>Kategorie</FieldTitle><select value={item.category} onChange={(e) => updateList("expenses", index, { category: e.target.value })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label><ExpenseScheduleFields accounts={draft.accounts} business={business} item={item} update={(patch) => updateList("expenses", index, patch)} /><RemoveButton onClick={() => removeListItem("expenses", index)} /></div>)}</div>
               <AddButton onClick={() => setDraft({ ...draft, expenses: [...draft.expenses, { id: uid(), name: "", amount: 0, category: business ? "Betriebskosten" : "Wohnen", bookingDay: 0 }] })}>Ausgabe</AddButton>
             </>}
 
@@ -1470,7 +1561,7 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           </EditorSection>}
           {(!editorScope || editorScope === "expenses" || editorScope === "specials") && <EditorSection id="editor-expenses" title="Fixkosten" subtitle="Betrag, Rhythmus und Fälligkeit">
             {editorTarget && !editorTarget.startsWith("item:") && <div className="category-color-editor"><div><span className="category-color-preview" style={{ backgroundColor: draft.categoryColors[editorTarget] ?? defaultCategoryColors[editorTarget] }} /><span><strong>Kategoriefarbe</strong><small>Für Diagramm und Monatsübersicht</small></span></div><label><input aria-label={`Farbe für ${editorTarget}`} type="color" value={draft.categoryColors[editorTarget] ?? defaultCategoryColors[editorTarget]} onChange={(e) => setDraft({ ...draft, categoryColors: { ...draft.categoryColors, [editorTarget]: e.target.value } })} /></label></div>}
-            {draft.expenses.map((item, index) => ({ item, index })).filter(({ item }) => editorScope !== "specials" || (item.frequency && item.frequency !== "monthly")).filter(({ item }) => !editorTarget || (editorTarget.startsWith("item:") ? item.id === editorTarget.slice(5) : item.category === editorTarget)).map(({ item, index }) => <div className="editor-row expense-edit" key={item.id}><label>Ausgabe<input maxLength={120} aria-label="Ausgabe" value={item.name} onChange={(e) => updateList("expenses", index, { name: e.target.value })} placeholder="z. B. Miete" /></label>{business ? <BusinessAmount item={item} day={today} update={patch => updateList("expenses", index, patch)} /> : <label>Betrag je Zahlung (€)<DecimalInput aria-label="Betrag je Zahlung" value={expenseAmount(item, today)} onValueChange={(amount) => updateList("expenses", index, { amount, rateChanges: item.rateChanges?.filter(rate => rate.date > today) })} placeholder="Betrag je Zahlung" /></label>}<label>Kategorie<select aria-label="Kategorie" value={item.category} disabled={Boolean(editorTarget && !editorTarget.startsWith("item:"))} onChange={(e) => updateList("expenses", index, { category: e.target.value })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label>{item.frequency !== "once" && <label>Buchungstag<input aria-label="Buchungstag" type="number" inputMode="numeric" min="1" max="31" value={item.bookingDay || ""} onChange={(e) => updateList("expenses", index, { bookingDay: Math.min(Math.max(numberValue(e.target.value), 0), 31) })} placeholder="Tag optional" /></label>}<ExpenseScheduleFields business={business} item={item} update={(patch) => updateList("expenses", index, patch)} /><RemoveButton onClick={() => removeListItem("expenses", index)} /></div>)}
+            {draft.expenses.map((item, index) => ({ item, index })).filter(({ item }) => editorScope !== "specials" || (item.frequency && item.frequency !== "monthly")).filter(({ item }) => !editorTarget || (editorTarget.startsWith("item:") ? item.id === editorTarget.slice(5) : item.category === editorTarget)).map(({ item, index }) => <div className="editor-row expense-edit" key={item.id}><label>Ausgabe<input maxLength={120} aria-label="Ausgabe" value={item.name} onChange={(e) => updateList("expenses", index, { name: e.target.value })} placeholder="z. B. Miete" /></label>{business ? <BusinessAmount item={item} day={today} update={patch => updateList("expenses", index, patch)} /> : <label>Betrag je Zahlung (€)<DecimalInput aria-label="Betrag je Zahlung" value={expenseAmount(item, today)} onValueChange={(amount) => updateList("expenses", index, { amount, rateChanges: item.rateChanges?.filter(rate => rate.date > today) })} placeholder="Betrag je Zahlung" /></label>}<label>Kategorie<select aria-label="Kategorie" value={item.category} disabled={Boolean(editorTarget && !editorTarget.startsWith("item:"))} onChange={(e) => updateList("expenses", index, { category: e.target.value })}>{categoryOptions.map((category) => <option key={category}>{category}</option>)}</select></label><ExpenseScheduleFields accounts={draft.accounts} business={business} item={item} update={(patch) => updateList("expenses", index, patch)} /><RemoveButton onClick={() => removeListItem("expenses", index)} /></div>)}
             {!editorTarget?.startsWith("item:") && <AddButton onClick={() => setDraft({ ...draft, expenses: [...draft.expenses, { id: uid(), name: "", amount: 0, category: editorTarget ?? (business ? "Betriebskosten" : "Wohnen"), bookingDay: 0, ...(editorScope === "specials" ? { frequency: "annual" as const, month: currentMonth } : {}) }] })}>Ausgabe</AddButton>}
           </EditorSection>}
 
@@ -1555,6 +1646,9 @@ function FinanceDashboard({ business, grant }: { business: boolean; grant:string
           <div className="checkin-preview"><span>Netto-Stand am gewählten Datum</span><strong>{exactEuros.format(checkInTotal)}</strong></div>
           {saveNotice}
           <button className="primary-button wide" type="submit" disabled={syncStatus === "saving" || (business && revenueAmount === null)}>Stand speichern <b><UiIcon name="forward" /></b></button>
+          {checkInDate === today && <button className="account-add-line" type="submit" id="change-month-close" disabled={syncStatus === "saving" || (business && revenueAmount === null)}>
+            {metrics.period.closed ? "Monatsabschluss rückgängig machen" : "Monat vorzeitig beenden"}
+          </button>}
         </form>
       </section></div>}
     </main>
@@ -1617,6 +1711,10 @@ function IncomeEditorRow({ item, business, day, annualOnly = false, update, remo
     </select></label>
     <BookingDayField day={item.bookingDay} update={bookingDay => update({ bookingDay })} />
     <RemoveButton onClick={remove} />
+    {item.amount > 0 && <label className="income-credited">
+      <input type="checkbox" checked={item.fundsNextMonth === true} onChange={event => update({ fundsNextMonth: event.target.checked })} />
+      Für den Folgemonat einplanen
+    </label>}
   </div>;
 }
 
@@ -1657,16 +1755,27 @@ function BusinessAmount({ item, day, update, signed = true }: { signed?: boolean
   </div>;
 }
 
-function ExpenseScheduleFields({ item, update, business }: { business: boolean; item: Expense; update: (patch: Partial<Expense>) => void }) {
+function ExpenseScheduleFields({ item, update, business, accounts }: { accounts: Account[]; business: boolean; item: Expense; update: (patch: Partial<Expense>) => void }) {
+  const cards = accounts.filter(account => account.type === "credit");
   return <div className="payment-fields">
-    <label>Zahlungsrhythmus<select value={item.frequency ?? "monthly"} onChange={(event) => {
-      const frequency = event.target.value as Frequency;
-      update({ frequency, month: frequency === "quarterly" || frequency === "annual" ? item.month ?? new Date().getMonth() : undefined,
+    {(cards.length > 0 || item.cardAccountId) && <label>Zahlung über<select value={item.cardAccountId ?? ""}
+      onChange={event => update({ cardAccountId: event.target.value || undefined, cardFromMonth: event.target.value ? localDay().slice(0, 7) : undefined })}>
+      <option value="">Ohne Kreditkarte</option>
+      {item.cardAccountId && !cards.some(card => card.id === item.cardAccountId) && <option value={item.cardAccountId}>Entfernte Karte</option>}
+      {cards.map(card => <option key={card.id} value={card.id}>{card.name}</option>)}
+    </select></label>}
+    <label>Zahlungsrhythmus<select value={item.fourWeekStart ? "fourWeeks" : item.frequency ?? "monthly"} onChange={(event) => {
+      const fourWeeks = event.target.value === "fourWeeks";
+      const frequency = fourWeeks ? "monthly" : event.target.value as Frequency;
+      update({ frequency, fourWeekStart: fourWeeks ? item.fourWeekStart || localDay() : undefined, month: frequency === "quarterly" || frequency === "annual" ? item.month ?? new Date().getMonth() : undefined,
         dueDate: frequency === "once" ? item.dueDate ?? localDay() : undefined, paid: frequency === "once" ? Boolean(item.paid) : undefined,
         amount: expenseAmount(item), rateChanges: frequency === "monthly" ? item.rateChanges : undefined });
-    }}>{Object.entries(frequencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    }}><option value="fourWeeks">Alle 4 Wochen</option>{Object.entries(frequencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    {item.fourWeekStart && <label>Erste Buchung<input type="date" required value={item.fourWeekStart} onChange={event => event.target.value && update({fourWeekStart: event.target.value})} /></label>}
+    {!item.fourWeekStart && item.frequency !== "once" && <BookingDayField label={item.cardAccountId ? "Buchungstag auf der Karte" : "Buchungstag"}
+      day={item.bookingDay} update={bookingDay => update({bookingDay})} />}
     {item.frequency === "once" && <>
-      <label>Fälligkeit<input type="date" value={item.dueDate ?? ""} required onChange={event => update({dueDate: event.target.value})} /></label>
+      <label>{item.cardAccountId ? "Buchungsdatum auf der Karte" : "Fälligkeit"}<input type="date" value={item.dueDate ?? ""} required onChange={event => update({dueDate: event.target.value})} /></label>
       <label><input type="checkbox" checked={Boolean(item.paid)} onChange={event => update({paid: event.target.checked})} /> Bezahlt</label>
     </>}
     {item.rateChanges?.filter(rate => rate.date > localDay()).map(rate => <div key={rate.date}>
@@ -1689,4 +1798,28 @@ function AddButton({ onClick, children }: { onClick: () => void; children: React
 
 function RemoveButton({ onClick }: { onClick: () => void }) {
   return <button className="remove-row" type="button" onClick={onClick} aria-label="Eintrag entfernen">×</button>;
+}
+
+function SettlementAction({row, month, today, save, openCheckIn}: {
+  row: ForecastRow; month: string; today: string;
+  save: (entry: PaymentSettlement) => Promise<boolean>; openCheckIn: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState(today);
+  const [busy, setBusy] = useState(false);
+  const label = row.amount > 0 ? "Als erhalten markieren" : "Als bezahlt markieren";
+  if (!open) return <button className="settle-trigger" type="button" onClick={() => {setDate(today); setOpen(true);}}>{label}</button>;
+  return <form className="settle-form" onSubmit={async event => {
+    event.preventDefault();
+    if (busy || !validCalendarDay(date) || date > today) return;
+    setBusy(true);
+    try { if (await save(paymentSettlement(row, month, date))) setOpen(false); }
+    finally { setBusy(false); }
+  }}>
+    <label>Buchungsdatum<input type="date" value={date} max={today} required onChange={event => setDate(event.target.value)} /></label>
+    <p>Enthält dein erfasster Kontostand diese Zahlung schon? Dann kannst du sie bestätigen.</p>
+    <button type="submit" disabled={busy}>Buchung bestätigen</button>
+    <button type="button" onClick={openCheckIn}>Zuerst Kontostand aktualisieren</button>
+    <button type="button" onClick={() => setOpen(false)}>Abbrechen</button>
+  </form>;
 }

@@ -10,6 +10,14 @@ function isMoney(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1_000_000_000;
 }
 
+function validCardMonth(value: unknown) {
+  return value === undefined || (typeof value === "string" && validCalendarDay(value + "-01"));
+}
+
+function validCardReference(value: unknown) {
+  return value === undefined || (typeof value === "string" && value.length > 0 && value.length <= 100);
+}
+
 function validBookingDay(day: unknown) {
   return day === undefined || (Number.isInteger(day) && Number(day) >= 0 && Number(day) <= 31);
 }
@@ -20,6 +28,11 @@ export function validCalendarDay(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+function validCreditedMonths(value: unknown) {
+  return value === undefined || (isRecord(value) &&
+    Object.entries(value).every(([month, credited]) => credited === true && validCalendarDay(month + "-01")));
+}
+
 function validVat(item: Record<string, unknown>) {
   const rate = item.vatRate;
   return (item.vatBasis === undefined || item.vatBasis === "net" || item.vatBasis === "gross")
@@ -28,6 +41,7 @@ function validVat(item: Record<string, unknown>) {
 
 function validExpenseSchedule(item: Record<string, unknown>) {
   const frequency = item.frequency ?? "monthly";
+  if (item.fourWeekStart !== undefined && (frequency !== "monthly" || !validCalendarDay(item.fourWeekStart) || item.month !== undefined)) return false;
   if (item.rateChanges !== undefined) {
     if (frequency !== "monthly" || !Array.isArray(item.rateChanges) || item.rateChanges.length > 60 ||
       !item.rateChanges.every(rate => isRecord(rate) && validCalendarDay(rate.date) && isMoney(rate.amount)) ||
@@ -46,6 +60,12 @@ function validList(value: unknown, max: number, validator: (item: Record<string,
 
 export function isPlan(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value) || !isText(value.name, 80)) return false;
+  if (value.paymentSettlements !== undefined && !validList(value.paymentSettlements, 3000, item =>
+    typeof item.month === "string" && validCalendarDay(item.month + "-01") &&
+    typeof item.id === "string" && item.id.startsWith(item.month + ":") &&
+    /^(income|expenses|loans):[\s\S]{1,100}$/.test(item.id.slice(8)) &&
+    validCardReference(item.cardAccountId) && validCalendarDay(item.date) && isText(item.name, 120) && isMoney(item.amount) &&
+    Number.isInteger(item.day) && Number(item.day) >= 0 && Number(item.day) <= 31)) return false;
   if (value.scenario !== undefined && (!isRecord(value.scenario) || !isText(value.scenario.name) || !isMoney(value.scenario.cost) || !isMoney(value.scenario.equity))) return false;
   if (value.revenueForecast !== undefined) {
     const entries = value.revenueForecast;
@@ -63,13 +83,14 @@ export function isPlan(value: unknown): value is Record<string, unknown> {
     (meta.basis === "gross" || meta.basis === "net") && (meta.rate === undefined || validVat({vatRate: meta.rate}))))) return false;
   if (value.liquidity !== undefined && !isMoney(value.liquidity)) return false;
   if (value.categoryColors !== undefined && (!isRecord(value.categoryColors) || !Object.values(value.categoryColors).every((color) => isText(color, 80)))) return false;
+  if (value.closedMonthOn !== undefined && !validCalendarDay(value.closedMonthOn)) return false;
   if (value.checkInCadence !== undefined && !["weekly", "daily"].includes(String(value.checkInCadence))) return false;
-  return validList(value.incomes, 50, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && validVat(item) && typeof item.annual === "boolean" && validBookingDay(item.bookingDay) && (item.month === undefined || (Number.isInteger(item.month) && Number(item.month) >= 0 && Number(item.month) <= 11)))
+  return validList(value.incomes, 50, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && validVat(item) && typeof item.annual === "boolean" && validCreditedMonths(item.creditedMonths) && (item.fundsNextMonth === undefined || typeof item.fundsNextMonth === "boolean") && validBookingDay(item.bookingDay) && (item.month === undefined || (Number.isInteger(item.month) && Number(item.month) >= 0 && Number(item.month) <= 11)))
     && (value.flexibleCosts === undefined || validList(value.flexibleCosts, 100, item =>
       isText(item.id, 100) && isText(item.name, 120) && String(item.name).trim().length > 0 &&
       isMoney(item.amount) && Number(item.amount) >= 0 && Number(Number(item.amount).toFixed(2)) === item.amount && validVat(item)))
-    && validList(value.expenses, 250, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && isText(item.category, 80) && validVat(item) && validExpenseSchedule(item) && validBookingDay(item.bookingDay))
-    && validList(value.annualCosts, 100, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && validVat(item) && Number.isInteger(item.month) && Number(item.month) >= 0 && Number(item.month) <= 11 && validBookingDay(item.bookingDay) && (item.category === undefined || isText(item.category, 80)))
+    && validList(value.expenses, 250, (item) => validCardReference(item.cardAccountId) && validCardMonth(item.cardFromMonth) && isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && isText(item.category, 80) && validVat(item) && validExpenseSchedule(item) && validBookingDay(item.bookingDay))
+    && validList(value.annualCosts, 100, (item) => validCardReference(item.cardAccountId) && validCardMonth(item.cardFromMonth) && isText(item.id, 100) && isText(item.name, 120) && isMoney(item.amount) && validVat(item) && Number.isInteger(item.month) && Number(item.month) >= 0 && Number(item.month) <= 11 && validBookingDay(item.bookingDay) && (item.category === undefined || isText(item.category, 80)))
     && validList(value.commitments, 100, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.balance) && isMoney(item.payment) && (item.highPriority === undefined || typeof item.highPriority === "boolean") && (item.originalPrincipal === undefined || (isMoney(item.originalPrincipal) && Number(item.originalPrincipal) > 0)) && (item.balanceDate === undefined || validCalendarDay(item.balanceDate)) && (item.paidBefore === undefined || (isMoney(item.paidBefore) && Number(item.paidBefore) >= 0)) && validBookingDay(item.bookingDay) && (item.category === undefined || isText(item.category, 80)) && (item.interestRate === undefined || isMoney(item.interestRate)) && (item.extraPayment === undefined || isMoney(item.extraPayment)) && (item.termMonths === undefined || (Number.isInteger(item.termMonths) && Number(item.termMonths) >= 0)))
     && validList(value.goals, 100, (item) => isText(item.id, 100) && isText(item.name, 120) && isMoney(item.target) && isMoney(item.saved) && (item.monthly === undefined || isMoney(item.monthly)) && (item.targetDate === undefined || item.targetDate === "" || validCalendarDay(item.targetDate)))
     && validList(value.savings, 100, (item) => isText(item.id, 100) && isText(item.name, 120) && ["security", "dayMoney", "fixedDeposit", "buildingSavings", "cash", "other"].includes(String(item.kind)) && isMoney(item.balance)
@@ -80,7 +101,11 @@ export function isPlan(value: unknown): value is Record<string, unknown> {
     && validList(value.accounts, 30, (item) => isText(item.id, 100) && isText(item.name, 120) && (item.type === "bank" || item.type === "credit" || item.type === "cash") && validBookingDay(item.bookingDay) && isMoney(item.balance)
       && (item.category === undefined || isText(item.category, 80))
       && (item.monthlyPayment === undefined || (isMoney(item.monthlyPayment) && Number(item.monthlyPayment) >= 0)))
-    && validList(value.snapshots, 500, (item) => isText(item.id, 100) && validCalendarDay(item.date) && isRecord(item.balances) && Object.values(item.balances).every(isMoney) && isText(item.note, 500) && (item.netBalance === undefined || isMoney(item.netBalance)));
+    && validList(value.snapshots, 500, (item) => isText(item.id, 100) &&
+      (item.confirmedCardIds === undefined || (Array.isArray(item.confirmedCardIds) && item.confirmedCardIds.length <= 30 &&
+        item.confirmedCardIds.every(id => typeof id === "string" && id.length > 0 && id.length <= 100))) &&
+      (item.forecastEstimates === undefined || (isRecord(item.forecastEstimates) && Object.keys(item.forecastEstimates).length <= 2 &&
+        Object.entries(item.forecastEstimates).every(([month, amount]) => validCalendarDay(month + "-01") && typeof amount === "number" && Number.isFinite(amount)))) && (item.date === undefined || validCalendarDay(item.date)) && isRecord(item.balances) && Object.values(item.balances).every(isMoney) && isText(item.note, 500) && (item.netBalance === undefined || isMoney(item.netBalance)));
 }
 
 export function backupPlan(value: unknown) {

@@ -42,7 +42,9 @@ export function checkInRecord(plan: Plan, date: string, today: string, accounts:
     }
     return { ...previous, balances: { ...previous.balances, ...balances }, netBalance, note: note.trim() };
   }
-  return { id: previous?.id ?? id, date, balances, netBalance, note: note.trim() };
+  // Backfilled history does not replace the live account balances.
+  const confirmedCardIds = date === today ? accounts.filter(a => a.type === "credit").map(a => a.id) : [];
+  return { ...previous, confirmedCardIds, id: previous?.id ?? id, date, balances, netBalance, note: note.trim() };
 }
 
 export function revenueStats(revenue: Record<string, number>, today: string) {

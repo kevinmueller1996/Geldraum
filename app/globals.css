@@ -1440,6 +1440,8 @@ button.flow-item { grid-template-columns: 8px minmax(0, 1fr) auto auto; border: 
 .bottom-nav button.active > span::after { position:absolute; top:100%; left:50%; width:3px; height:3px; margin:0; transform:translateX(-50%) rotate(45deg); }
 .depreciation-fields { margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:var(--radius-control); }
 .depreciation-fields > label { display:flex; align-items:center; gap:8px; }
+.income-fields .income-credited { grid-column: 1 / -1; display: flex; align-items: center; gap: .55rem; }
+.income-credited input[type="checkbox"] { min-height: 0; width: 1.1rem; height: 1.1rem; flex: none; }
 .depreciation-fields input[type="checkbox"] { min-height:0; width:1.1rem; height:1.1rem; }
 .depreciation-inputs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:12px; margin-top:12px; }
 
@@ -1487,3 +1489,9 @@ button.flow-item { grid-template-columns: 8px minmax(0, 1fr) auto auto; border: 
 .apple-auth-button img { display: block; width: 270px; max-width: 100%; height: auto; }
 .apple-auth-button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
 .apple-auth-button:disabled { opacity: 0.55; cursor: default; }
+
+.forecast-payment .settle-trigger { margin: 0 0 .6rem; padding: .25rem .4rem; color: inherit; background: transparent; border: 0; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
+.settle-form { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; padding-block: .6rem 1rem; }
+.settle-form p { flex-basis: 100%; margin: 0; }
+.forecast-bookings { margin-block: 1rem; }
+.forecast-bookings .detail-row { flex-wrap: wrap; }

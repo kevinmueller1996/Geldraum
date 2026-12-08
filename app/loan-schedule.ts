@@ -57,5 +57,8 @@ export function forecastLoans<T extends ScheduledLoan>(loans: T[], today: Date) 
   }
   return loans.filter(loan => !loan.balanceDate || !loan.bookingDay ||
       loan.balanceDate < stamp(new Date(year, month, Math.min(loan.bookingDay, last))))
-    .map(loan => currentLoan(loan, stamp(previous)));
+    .map(loan => {
+      const beforeDue = new Date(year, month, Math.min(loan.bookingDay || today.getDate(), last) - 1);
+      return currentLoan(loan, stamp(beforeDue < previous ? beforeDue : previous));
+    });
 }

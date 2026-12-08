@@ -1,7 +1,10 @@
+import { rememberCheckInForecast } from "../check-in-forecast";
+import { forecastHistory } from "../forecast-history";
 import { currentLoan, forecastLoans } from "../loan-schedule";
 import type { Plan } from "../page";
 import { isPlan, validCalendarDay } from "../plan-validation";
-import { flexibleMonthlyBudget, averageMonthlyCosts, expenseAmount, localISO, monthEndForecast, unifiedExpenses } from "../recurring-costs";
+import { monthBudgetCosts } from "../month-budget";
+import { annualIncomeInBudgetMonth, flexibleMonthlyBudget, averageMonthlyCosts, expenseAmount, localISO, monthEndForecast, monthForecastPeriod, unifiedExpenses } from "../recurring-costs";
 
 type Invoice = { type: "invoice"; name: string; amount: number; dueDate: string; category?: string };
 type Rate = { type: "rate"; name: string; amount: number; effectiveDate: string };
@@ -51,18 +54,29 @@ export function readFinance(value: unknown, query: "month" | "due" | "scenario",
       simulatedMonthlyAvailable: rounded(available - extra)};
   }
   const balance = netBalance(plan);
-  const forecast = monthEndForecast(balance, today, {...plan, expenses, commitments: forecastLoans(plan.commitments, today)});
-  const summary = {date, currency: "EUR", balance: rounded(balance), lastCheckIn: plan.snapshots.map(s => s.date).sort().at(-1) ?? null,
+  const lastCheckIn = plan.snapshots.map(s => s.date).filter(validCalendarDay).sort().at(-1) ?? null;
+  const period = monthForecastPeriod(today, plan.closedMonthOn, lastCheckIn ?? undefined);
+  const budgetMonth = localISO(period.start).slice(0, 7);
+  const budgetIncome = currentIncome + plan.incomes.filter(i => i.annual && annualIncomeInBudgetMonth(i, period.start)).reduce((total, i) => total + i.amount, 0);
+  const budgetFixedCosts = monthBudgetCosts(expenses, plan.commitments, period.start).total;
+  const forecast = monthEndForecast(balance, period.start, {...plan, expenses, commitments: forecastLoans(plan.commitments, period.start)}, period.includeStartDay, date);
+  const summary = {date, ...(period.includeStartDay && {forecastMonth: budgetMonth}), currency: "EUR", balance: rounded(balance), lastCheckIn,
+    monthBudget: {month: budgetMonth, income: rounded(budgetIncome), fixedCosts: budgetFixedCosts, flexibleCosts: flexible,
+      available: rounded(budgetIncome - budgetFixedCosts - flexible)},
     regularMonthlyIncome: rounded(currentIncome), averageMonthlyFixedCosts: rounded(costs), monthlyAvailable: rounded(available),
     ...(flexible > 0 && { monthlyFlexibleBudget: flexible, remainingFlexibleBudget: forecast.remainingBudget, projectedMonthEndBalance: rounded(forecast.projectedBalance) }),
+    historicalRange: forecastHistory(plan.snapshots, budgetMonth, date, forecast.projectedBalance).band,
     datedMonthEndBalance: rounded(forecast.datedBalance), monthEndLow: rounded(forecast.low), monthEndHigh: rounded(forecast.high)};
   if (query === "month") return summary;
   if (query !== "due") throw new Error("Unbekannte Auswertung.");
-  return {...summary, upcoming: forecast.rowsFromToday.filter(row => !row.date || row.date.getMonth() === today.getMonth())
-    .map(entry => entry.kind === "payment" ? {name: entry.row.name, amount: rounded(entry.row.amount), date: localISO(entry.date), type: "payment"}
+  return {...summary, ...(forecast.nextMonthIncome.length > 0 && {
+    incomeForFollowingMonth: forecast.nextMonthIncome.map(row => ({name: row.name, amount: rounded(row.amount),
+      date: row.day && !row.monthUnknown ? localISO(new Date(period.start.getFullYear(), period.start.getMonth(), row.day)) : null}))
+  }), upcoming: forecast.rowsFromToday.filter(row => row.kind === "payment" || !row.date || row.date.getMonth() === period.start.getMonth())
+    .map(entry => entry.kind === "payment" ? {name: entry.row.name, amount: rounded(entry.row.amount), date: localISO(entry.date), type: "payment", ...(entry.row.window && {expectedBooking: entry.row.window})}
       : {name: entry.account.name, amount: rounded(-entry.account.balance), date: entry.date ? localISO(entry.date) : null, type: "transfer", netEffect: 0}),
     uncertain: forecast.uncertain.map(row => ({name: row.name, amount: rounded(row.amount),
-      date: row.dueDate ?? (row.day && !row.monthUnknown ? localISO(new Date(today.getFullYear(), today.getMonth(), row.day)) : null)}))};
+      date: row.dueDate ?? (row.day && !row.monthUnknown ? localISO(new Date(period.start.getFullYear(), period.start.getMonth(), row.day)) : null)}))};
 }
 
 function trimmed(value: unknown, max: number) {
@@ -111,7 +125,7 @@ function processChanges(value: unknown, proposed: unknown, now: Date) {
     if (touched.has(key)) throw new Error("Der Vorschlag enthält mehrere Änderungen am selben Posten.");
     touched.add(key);
   };
-  let checkin = false;
+  const checkedAccounts = new Set<string>();
   for (const action of actions) {
     if (action.type === "invoice") {
       const {name, amount, dueDate, category = "Sonstige"} = action;
@@ -137,14 +151,17 @@ function processChanges(value: unknown, proposed: unknown, now: Date) {
       const oldBalance = account.type === "credit" ? -account.balance : account.balance;
       account.balance = account.type === "credit" ? -action.balance : action.balance;
       preview.push(account.name + " · Kontostand am " + day + " · " + euro.format(oldBalance) + " → " + euro.format(action.balance));
-      checkin = true;
+      checkedAccounts.add(account.id);
     }
   }
-  if (checkin) {
+  if (checkedAccounts.size) {
     const previous = plan.snapshots.find(s => s.date === day);
     const balances = Object.fromEntries(plan.accounts.map(a => [a.id, a.balance]));
-    const snapshot = {...previous, id: previous?.id ?? crypto.randomUUID(), date: day, balances, netBalance: netBalance(plan), note: previous?.note ?? ""};
+    const previousIds = previous?.confirmedCardIds ?? Object.keys(previous?.balances ?? {});
+    const confirmedCardIds = plan.accounts.filter(a => a.type === "credit" && (checkedAccounts.has(a.id) || previousIds.includes(a.id))).map(a => a.id);
+    const snapshot = {...previous, confirmedCardIds, id: previous?.id ?? crypto.randomUUID(), date: day, balances, netBalance: netBalance(plan), note: previous?.note ?? ""};
     plan.snapshots = [...plan.snapshots.filter(s => s.date !== day), snapshot].sort((a,b) => a.date.localeCompare(b.date));
+    rememberCheckInForecast(plan, day);
   }
   if (!isPlan(plan)) throw new Error("Die Änderung würde die Grenzen deines Finanzplans überschreiten.");
   return {plan, actions, preview};
