@@ -45,10 +45,11 @@ test("renders Njora locally without requiring authentication", async () => {
     const html = await response.text();
     assert.match(html, /<title>Njora – Verstehe, was war\. Gestalte, was kommt\.<\/title>/i);
     assert.match(html, /Njora wird geladen/);
+    assert.match(html, /<meta name="robots" content="noindex,\s*nofollow"/i);
     assert.match(html, /favicon\.png/);
     assert.match(html, /manifest\.webmanifest/);
     assert.match(html, /apple-touch-icon\.png/);
-    assert.match(html, /og\.png/);
+    assert.doesNotMatch(html, /<link rel="canonical"/);
     assert.doesNotMatch(html, /codex-preview|Klarbudget|Your site is taking shape/i);
 
     const accountResponse = await fetch(`${baseUrl}/api/account`, { headers: { accept: "application/json" } });
@@ -60,6 +61,13 @@ test("renders Njora locally without requiring authentication", async () => {
     const loginResponse = await fetch(`${baseUrl}/login`, { headers: { accept: "text/html" } });
     assert.equal(loginResponse.status, 200);
     const loginHtml = await loginResponse.text();
+    const siteData = loginHtml.match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
+    assert.ok(siteData);
+    const website = JSON.parse(siteData[1]);
+    assert.equal(website["@type"], "WebSite");
+    assert.equal(website.url, "https://njora.de/");
+    assert.equal(website.name, "Njora");
+    assert.match(loginHtml, /apps\.apple\.com\/de\/app\/njora\/id6832783048/);
     assert.match(loginHtml, /E-Mail-Adresse/);
     assert.match(loginHtml, /Konto erstellen/);
     assert.doesNotMatch(loginHtml, /Sign in with ChatGPT|signin-with-chatgpt/i);
@@ -73,10 +81,42 @@ test("renders Njora locally without requiring authentication", async () => {
     assert.match(iosLoginHtml, /<html[^>]*class="native-app"/);
     assert.match(iosLoginHtml, /autocomplete="username"/i);
 
-    for (const path of ["/impressum", "/datenschutz", "/nutzungsbedingungen", "/support"]) {
+    const robots = await fetch(baseUrl + "/robots.txt");
+    assert.equal(robots.status, 200);
+    assert.match(await robots.text(), /^Sitemap: https:\/\/njora\.de\/sitemap\.xml$/m);
+    const sitemap = await fetch(baseUrl + "/sitemap.xml");
+    assert.equal(sitemap.status, 200);
+    assert.match(sitemap.headers.get("content-type"), /xml/);
+    const urls = Array.from((await sitemap.text()).matchAll(/<loc>([^<]+)<\/loc>/g), match => match[1]);
+    const paths = ["/", "/impressum", "/datenschutz", "/nutzungsbedingungen", "/support", "/kuendigen"];
+    assert.deepEqual(urls.sort(), paths.map(path => "https://njora.de" + path).sort());
+    const titles = new Set();
+    const descriptions = new Set();
+    for (const path of paths) {
+      // localhost serves the app shell at /, the public page is also available at /login.
+      const page = await fetch(baseUrl + (path === "/" ? "/login" : path), { headers: { accept: "text/html" } });
+      assert.equal(page.status, 200);
+      const body = await page.text();
+      if (path !== "/kuendigen") assert.match(body, /Rheinland Solutions|Hilfe zu Njora/);
+      const expected = "https://njora.de" + path;
+      assert.equal(body.match(/<link rel="canonical" href="([^"]+)"/)?.[1], expected);
+      assert.equal(body.match(/<meta property="og:url" content="([^"]+)"/)?.[1], expected);
+      assert.equal(body.match(/<meta property="og:image" content="([^"]+)"/)?.[1], "https://njora.de/og.png");
+      assert.match(body, /<meta name="robots" content="index,\s*follow/i);
+      assert.doesNotMatch(body, /<meta name="robots" content="noindex/i);
+      assert.equal(body.match(/<h1\b/g)?.length, 1);
+      const title = body.match(/<title>([^<]+)<\/title>/)?.[1];
+      const description = body.match(/<meta name="description" content="([^"]+)"/)?.[1];
+      assert.ok(title && description);
+      titles.add(title);
+      descriptions.add(description);
+    }
+    assert.equal(titles.size, paths.length);
+    assert.equal(descriptions.size, paths.length);
+    for (const path of ["/freigaben", "/passwort-zuruecksetzen", "/email-bestaetigen", "/offline.html"]) {
       const page = await fetch(baseUrl + path, { headers: { accept: "text/html" } });
       assert.equal(page.status, 200);
-      assert.match(await page.text(), /Rheinland Solutions|Hilfe zu Njora/);
+      assert.match(await page.text(), /<meta name="robots" content="noindex/i);
     }
 
     const email = `auth-${process.pid}-${Date.now()}@example.invalid`;

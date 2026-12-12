@@ -1,7 +1,7 @@
-import type { Metadata } from "next";
+import { publicMetadata } from "../public-pages";
 import LegalPage from "../legal-page";
 
-export const metadata: Metadata = { title: "Impressum · Njora" };
+export const metadata = publicMetadata("/impressum");
 
 export default function Impressum() {
   return (

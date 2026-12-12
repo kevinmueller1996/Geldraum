@@ -1,7 +1,7 @@
-import type { Metadata } from "next";
+import { publicMetadata } from "../public-pages";
 import LegalPage from "../legal-page";
 
-export const metadata: Metadata = { title: "AGB und Nutzungsbedingungen · Njora" };
+export const metadata = publicMetadata("/nutzungsbedingungen");
 
 export default function Terms() {
   return (

@@ -34,6 +34,33 @@ test("a full offline cache cannot replace a successful page or asset with an off
   assert.equal(await (await worker("/_next/static/test.js")).text(), "network");
 });
 
+test("the offline worker requests the dashboard and never replaces it with the public homepage", async () => {
+  const handlers = {};
+  const entries = [];
+  const cache = { addAll: async values => entries.push(...values) };
+  vm.runInNewContext(source, {
+    self: { location: { origin }, addEventListener: (type, handler) => { handlers[type] = handler; }, skipWaiting() {} },
+    caches: { open: async () => cache }, Request,
+  });
+  const work = [];
+  handlers.install({ waitUntil: task => work.push(task) });
+  await Promise.all(work);
+  const shell = entries.find(entry => entry.url === origin + "/");
+  assert.equal(shell.headers.get("x-njora-offline-shell"), "1");
+
+  const writes = [];
+  const worker = serviceWorker(async () => new Response("landing", {
+    headers: { "Content-Type": "text/html", "X-Njora-Page": "public" },
+  }), { put: async key => writes.push(key) });
+  assert.equal(await (await worker("/", "navigate")).text(), "landing");
+  assert.deepEqual(writes, []);
+  const dashboard = serviceWorker(async () => new Response("shell", {
+    headers: { "Content-Type": "text/html" },
+  }), { put: async key => writes.push(key) });
+  await dashboard("/", "navigate");
+  assert.deepEqual(writes, ["/"]);
+});
+
 test("only navigation falls back to cached HTML; route data and account requests stay out of Cache Storage", async () => {
   const worker = serviceWorker(async () => { throw new Error("Offline"); }, {
     match: async key => new Response(key === "/" ? "shell" : "offline"),

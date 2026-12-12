@@ -128,25 +128,25 @@ export default function LoginPage() {
   return <main className="nj-landing" id="start">
     <header className="nj-header nj-wrap">
       <a className="nj-brand" href="#start" aria-label="Njora Startseite"><Image unoptimized src="/njora-mark-small.webp" width="40" height="40" alt="" /><Image unoptimized src="/njora-wordmark-small.webp" width="105" height="26" alt="Njora" /></a>
-      <nav aria-label="Seitennavigation"><a href="#produkt">Einblick</a><a href="#preis">Preis</a><a href="#faq">Fragen</a></nav>
+      <nav aria-label="Seitennavigation"><a href="#produkt">Monatsplan</a><a href="#preis">Preise</a><a href="#faq">Fragen</a></nav>
       <button className="nj-secondary" type="button" onClick={() => openAccess("login")}>Anmelden</button>
     </header>
 
     <section className="nj-wrap nj-hero" aria-labelledby="hero-title">
       <div className="nj-copy">
-        <p className="nj-kicker">Dein persönlicher Finanzplan</p>
+        <p className="nj-kicker">Dein digitales Haushaltsbuch</p>
         <h1 id="hero-title">Was bleibt am<br /><em>Monatsende?</em></h1>
-        <p className="nj-lead">Dein Kontostand zeigt dir, was heute da ist. Njora rechnet die anstehenden Einnahmen und Ausgaben dazu. So siehst du, wie viel bis Monatsende voraussichtlich bleibt.</p>
+        <p className="nj-lead">Das Gehalt ist da, aber die Miete geht erst morgen ab. Njora rechnet vom heutigen Kontostand aus weiter und zeigt dir, wie viel nach Fixkosten und geplanten Ausgaben voraussichtlich übrig bleibt.</p>
         <div className="nj-actions"><button type="button" className="nj-primary" onClick={() => openAccess("register")}>Konto erstellen</button><a href="#produkt">Monatsplan ansehen</a></div>
-        <p className="nj-footnote">Manuelle Eingabe · Ohne Bankverbindung</p>
+        <p className="nj-footnote">Manuelle Eingabe · Ohne Bankanbindung</p>
       </div>
       <PreviewCarousel />
     </section>
 
     <section className="nj-feature nj-wrap" id="produkt" aria-labelledby="plan-title">
-      <div id="funktionen"><p className="nj-kicker">Der Monatsplan</p><h2 id="plan-title">Auch die Jahresrechnung<br /><em>hat ihren Platz.</em></h2>
-        <p>Die Versicherung wird einmal im Jahr fällig, die Miete jeden Monat. Njora rechnet beides auf den Monat um. Kreditraten zählen mit, damit du deinen Spielraum siehst.</p>
-        <p>Für die Monatsendprognose zählt dagegen der Buchungstag. In der App kannst du jede geplante Zahlung öffnen und Betrag oder Fälligkeit anpassen.</p>
+      <div id="funktionen"><p className="nj-kicker">Der Monatsplan</p><h2 id="plan-title">Jahreskosten im<br /><em>Monatsbudget.</em></h2>
+        <p>Deine Versicherung kostet 600 € im Jahr. Im Monatsplan entspricht das 50 € pro Monat. Zusammen mit Miete und Kreditraten siehst du, wie viel Geld dir im Schnitt für Einkäufe, Freizeit und Sparziele bleibt.</p>
+        <p>Für die Prognose zum Monatsende zählt der Buchungstag. Wird die Versicherung im Juni fällig, berücksichtigt Njora im Juni die ganzen 600 €. Für flexible Kosten wie Lebensmittel kannst du ein monatliches Budget einplanen.</p>
       </div>
       <figure className="nj-ledger"><figcaption>Ein Monat in Zahlen <small>Beispiel</small></figcaption>
         <dl><div><dt>Einkommen</dt><dd>3.000 €</dd></div><div><dt>Monatliche Fixkosten</dt><dd>−1.650 €</dd></div><div><dt>Kreditrate</dt><dd>−250 €</dd></div><div><dt>Versicherung <small>600 € im Jahr ÷ 12</small></dt><dd>−50 €</dd></div><div className="nj-total"><dt>Freier Spielraum</dt><dd>1.050 €</dd></div></dl>
@@ -157,7 +157,7 @@ export default function LoginPage() {
       <div className="nj-price" id="preis"><p className="nj-kicker">Preis pro Finanzbereich</p><h2>Privat 0,99 € <small>pro Monat</small></h2><h2>Business 9,99 € <small>pro Monat</small></h2><p>Eingeladene Personen erstellen ein eigenes kostenloses Konto. Ansehen und Mitbearbeiten sind im Abo des geteilten Bereichs enthalten.</p><p>Die ersten 30 Tage im Web sind kostenlos, wenn für diesen Finanzbereich bisher weder ein Web-Abo noch ein Apple-Kauf hinterlegt war. Das Abo verlängert sich automatisch um jeweils einen Monat.</p>
         <p>Du kannst jederzeit zum Ende des laufenden Zeitraums kündigen. Die Registrierung allein löst keine Zahlung aus.</p>
       </div>
-      <aside className="landing-auth-card nj-form" id="zugang">
+      <div className="landing-auth-card nj-form" id="zugang" data-nosnippet="">
         <h2 id="access-title" tabIndex={-1}>{mode === "login" ? "Willkommen zurück." : "Dein Njora-Konto."}</h2>
         <p>{mode === "login" ? "Öffne deinen persönlichen Finanzplan." : local ? "Wähle eine E-Mail-Adresse und ein Passwort für dein lokales Testkonto." : "Wir schicken dir einen Link, über den du deine E-Mail-Adresse bestätigst und dein Passwort festlegst."}</p>
         <div className="auth-tabs" aria-label="Anmeldung oder Registrierung">
@@ -176,15 +176,17 @@ export default function LoginPage() {
           <button className="auth-button login-submit" type="submit" disabled={loading}>{loading ? "Bitte einen Moment …" : mode === "login" ? "Anmelden" : local ? "Konto erstellen" : "Bestätigungslink senden"}</button>
           {mode === "login" && <button className="login-link-button" type="button" disabled={loading} onClick={() => requestEmailAction("forgot-password")}>Passwort vergessen?</button>}
         </form>
-      </aside>
+      </div>
     </section>
 
     <section className="nj-faq nj-wrap" id="faq" aria-labelledby="faq-title">
-      <div><p className="nj-kicker">Häufige Fragen</p><h2 id="faq-title">Vor dem Start.</h2></div>
+      <div><p className="nj-kicker">Häufige Fragen</p><h2 id="faq-title">Fragen zu Njora</h2></div>
       <div>
         <details id="ablauf"><summary>Was brauche ich für meinen ersten Plan?</summary><p>Starte mit deinem aktuellen Kontostand, deinem regelmäßigen Einkommen und den wichtigsten Fixkosten. Kredite, Rücklagen und Sparziele kannst du später ergänzen.</p></details>
         <details id="datenschutz"><summary>Braucht Njora Zugriff auf mein Bankkonto?</summary><p>Du trägst Beträge und Buchungstage selbst ein. Eine IBAN oder Zugangsdaten zum Onlinebanking brauchst du dafür nicht. Deinen Plan kannst du exportieren und dein Konto in den Einstellungen löschen. <a href="/datenschutz">Zum Datenschutz</a></p></details>
-        <details><summary>Wo kann ich Njora nutzen?</summary><p>Die Web-App läuft im Browser auf Handy, Tablet und Computer. Die native App für iPhone und iPad wird für den App Store vorbereitet.</p></details>
+        <details><summary>Kann ich das Haushaltsbuch mit meinem Partner teilen?</summary><p>Du kannst deinen privaten Finanzplan teilen und für jede Einladung festlegen, ob die Person ihn ansehen oder auch bearbeiten darf. Sie benötigt ein eigenes Konto und zahlt für den geteilten Plan nichts.</p></details>
+        <details><summary>Wie trenne ich private und geschäftliche Finanzen?</summary><p>Mit einer Anmeldung kannst du zwischen Njora Privat und Njora Business wechseln. Im Geschäftsbereich planst du Umsätze, Betriebskosten und Liquidität. Beide Bereiche haben eigene Daten, Abos und Freigaben.</p></details>
+        <details><summary>Wo kann ich Njora nutzen?</summary><p>Die Web-App läuft im Browser auf Handy, Tablet und Computer. Für iPhone und iPad findest du <a href="https://apps.apple.com/de/app/njora/id6832783048">Njora im App Store</a>.</p></details>
         <details><summary>Wie kündige ich mein Web-Abo?</summary><p>Du kannst dein Abo online kündigen. Wenn du während der Gratisphase zum Ende der Testzeit kündigst, fällt keine erste Monatszahlung an. <a href="/kuendigen">Zur Kündigung</a></p></details>
       </div>
     </section>

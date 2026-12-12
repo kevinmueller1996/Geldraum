@@ -2,6 +2,18 @@ import type { NextConfig } from "next";
 
 const vercelWorkersShim = `${process.cwd()}/app/vercel/cloudflare-workers.ts`;
 const isVercelBuild = process.env.VERCEL === "1";
+// The public homepage and the authenticated dashboard share the URL "/".
+// Never send a returning browser or the offline worker to the marketing page.
+const guestHome = {
+  source: "/",
+  has: [{ type: "host" as const, value: "(?:njora\\.de|njora\\.vercel\\.app)" }],
+  missing: [
+    { type: "cookie" as const, key: "__Host-njora_session" },
+    { type: "cookie" as const, key: "geldraum_session" },
+    { type: "cookie" as const, key: "__Host-njora_browser" },
+    { type: "header" as const, key: "x-njora-offline-shell", value: "1" },
+  ],
+};
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
@@ -30,23 +42,12 @@ const nextConfig: NextConfig = {
       return config;
     },
   } : {}),
-  async redirects() {
-    // Send public page visits directly to the landing page. Offline shell requests,
-    // local development and returning browser sessions keep the dashboard route.
-    return [{
-      source: "/",
-      has: [
-        { type: "host", value: "njora\\.de" },
-        { type: "header", key: "accept", value: ".*text/html.*" },
-      ],
-      missing: [
-        { type: "cookie", key: "__Host-njora_session" },
-        { type: "cookie", key: "geldraum_session" },
-        { type: "cookie", key: "__Host-njora_browser" },
-      ],
-      destination: "/login",
-      permanent: false,
-    }];
+  async rewrites() {
+    return {
+      beforeFiles: [{ ...guestHome, destination: "/login" }],
+      afterFiles: [],
+      fallback: [],
+    };
   },
   async headers() {
     return [{
@@ -60,6 +61,12 @@ const nextConfig: NextConfig = {
         { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
         { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" },
       ],
+    }, {
+      ...guestHome,
+      headers: [{ key: "X-Njora-Page", value: "public" }],
+    }, {
+      source: "/api/:path*",
+      headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
     }, {
       source: "/api/chatgpt/authorize",
       headers: [

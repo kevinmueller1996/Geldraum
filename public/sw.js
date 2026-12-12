@@ -1,4 +1,4 @@
-const VERSION = "njora-mobile-v5";
+const VERSION = "njora-mobile-v6";
 const STATIC_CACHE = `${VERSION}-static`;
 const OFFLINE_PAGE = "/offline.html";
 const PRECACHE = [
@@ -13,7 +13,9 @@ const PRECACHE = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(PRECACHE)));
+  // Cache the empty dashboard shell under "/", even if the first visit is anonymous.
+  const shell = new Request(self.location.origin + "/", { headers: { "X-Njora-Offline-Shell": "1" } });
+  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(PRECACHE.map(url => url === "/" ? shell : url))));
   self.skipWaiting();
 });
 
@@ -44,7 +46,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith((async () => {
       try {
         const response = await fetch(request);
-        if (url.pathname === "/" && !url.search && response.ok && !response.redirected && response.headers.get("content-type")?.includes("text/html")) {
+        if (url.pathname === "/" && !url.search && response.ok && !response.redirected
+          && response.headers.get("x-njora-page") !== "public" && response.headers.get("content-type")?.includes("text/html")) {
           event.waitUntil(cacheCopy("/", response));
         }
         return response;

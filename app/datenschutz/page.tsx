@@ -1,7 +1,7 @@
-import type { Metadata } from "next";
+import { publicMetadata } from "../public-pages";
 import LegalPage from "../legal-page";
 
-export const metadata: Metadata = { title: "Datenschutz · Njora" };
+export const metadata = publicMetadata("/datenschutz");
 
 export default function Privacy() {
   return (

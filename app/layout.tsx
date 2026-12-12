@@ -6,22 +6,14 @@ import NativeAppBridge from "./native-app-bridge";
 import PwaRegistration from "./pwa-registration";
 
 export function generateMetadata(): Metadata {
-  const socialImage = "https://njora.de/og.png";
-
   return {
     title: "Njora – Verstehe, was war. Gestalte, was kommt.",
-    description: "Dein persönlicher Finanzüberblick für Konten, Monatsbudget, Kredite, Ziele, Depot und Ersparnisse.",
+    robots: { index: false, follow: false },
     manifest: "/manifest.webmanifest",
     applicationName: "Njora",
     formatDetection: { telephone: false },
     appleWebApp: { capable: true, title: "Njora", statusBarStyle: "default" },
-    icons: { icon: "/favicon.png", shortcut: "/favicon.png", apple: "/apple-touch-icon.png" },
-    openGraph: {
-      title: "Njora",
-      description: "Verstehe, was war. Gestalte, was kommt.",
-      images: [{ url: socialImage, width: 1200, height: 630, alt: "Njora – persönlicher Finanzüberblick" }],
-    },
-    twitter: { card: "summary_large_image", title: "Njora", description: "Verstehe, was war. Gestalte, was kommt.", images: [socialImage] },
+    icons: { icon: "/favicon.png", apple: "/apple-touch-icon.png" },
   };
 }
 
